@@ -1,3 +1,5 @@
 .DS_Store
 /captures/
 /tests/testdata/music/
+/graft/
+/.trail/
