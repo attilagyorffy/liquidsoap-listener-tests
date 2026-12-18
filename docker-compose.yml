@@ -1,0 +1,57 @@
+# The whole radio on one private network. No ports are published to the host.
+# The passwords are test values, not secrets.
+name: liquidsoap-listener-tests
+
+services:
+  nats:
+    image: nats:2
+    command: ["--jetstream", "--store_dir", "/data"]
+
+  sidecar:
+    build:
+      context: .
+      dockerfile: pipeline/sidecar/Dockerfile
+    environment:
+      NATS_URL: "nats://nats:4222"
+    depends_on: [nats]
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+      start_period: 5s
+
+  icecast:
+    image: moul/icecast:latest
+    volumes:
+      - ./pipeline/icecast.xml:/etc/icecast2/icecast.xml:ro
+
+  liquidsoap:
+    image: savonet/liquidsoap:${LIQUIDSOAP_VERSION:-v2.4.4}
+    command: /radio/radio.liq
+    volumes:
+      - ./pipeline/radio.liq:/radio/radio.liq:ro
+      - ./tests/testdata/music:/external/music:ro
+    environment:
+      ICECAST_SOURCE_PASSWORD: "testpassword"
+      SRT_PASSPHRASE: "testtesttest1234"
+      SIDECAR_URL: "http://sidecar:8080"
+    depends_on:
+      icecast:
+        condition: service_started
+      sidecar:
+        condition: service_healthy
+
+  test-runner:
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    profiles: [test]
+    volumes:
+      - ./captures:/tmp/test-captures
+    environment:
+      SRT_PASSPHRASE: "testtesttest1234"
+    depends_on:
+      liquidsoap:
+        condition: service_started

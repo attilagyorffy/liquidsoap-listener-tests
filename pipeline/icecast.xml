@@ -1,0 +1,54 @@
+<icecast>
+    <hostname>localhost</hostname>
+    <location>Test</location>
+    <admin>test@test.local</admin>
+
+    <limits>
+        <clients>64</clients>
+        <sources>4</sources>
+        <threadpool>5</threadpool>
+        <queue-size>524288</queue-size>
+        <client-timeout>30</client-timeout>
+        <header-timeout>15</header-timeout>
+        <source-timeout>10</source-timeout>
+        <burst-on-connect>1</burst-on-connect>
+        <burst-size>65536</burst-size>
+    </limits>
+
+    <authentication>
+        <source-password>testpassword</source-password>
+        <relay-password>testpassword</relay-password>
+        <admin-user>admin</admin-user>
+        <admin-password>testpassword</admin-password>
+    </authentication>
+
+    <listen-socket>
+        <port>8000</port>
+    </listen-socket>
+
+    <mount type="normal">
+        <mount-name>/stream.mp3</mount-name>
+        <public>0</public>
+        <max-listeners>-1</max-listeners>
+    </mount>
+
+    <fileserve>0</fileserve>
+
+    <paths>
+        <basedir>/usr/share/icecast2</basedir>
+        <logdir>/var/log/icecast2</logdir>
+        <webroot>/usr/share/icecast2/web</webroot>
+        <adminroot>/usr/share/icecast2/admin</adminroot>
+    </paths>
+
+    <logging>
+        <accesslog>-</accesslog>
+        <errorlog>-</errorlog>
+        <loglevel>3</loglevel>
+        <logsize>10000</logsize>
+    </logging>
+
+    <security>
+        <chroot>0</chroot>
+    </security>
+</icecast>
