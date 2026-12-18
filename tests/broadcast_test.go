@@ -231,11 +231,11 @@ func TestFullBroadcastLifecycle(t *testing.T) {
 	// ── Phase 6: Post-live scheduled track ──────────────────────────
 	// Wait for the queued 2000Hz track to start, then let it play.
 	t.Log("Phase 6: waiting for post-live track (2000Hz)...")
-	waitForMetadataRID(t, ec, rid2, 30*time.Second)
+	waitForMetadataRID(t, ec, rid2, 45*time.Second) // the rest of track 1 plays first
 	t.Log("Phase 6 OK: post-live track playing (2000Hz)")
-	// Record past the end of the analysis window. The metadata event alone is
-	// not a safe clock: the crossfade announces a track before it is audible.
-	time.Sleep(time.Until(captureStarted.Add(time.Duration((liveEndOffset + 37) * float64(time.Second)))))
+	// Track 3 is now announced, but the crossfade into it is still running.
+	postLiveStart := time.Since(captureStarted).Seconds() + 10
+	time.Sleep(22 * time.Second)
 	phase6End := time.Since(captureStarted).Seconds()
 
 	// ── Stop recording ──────────────────────────────────────────────
@@ -249,7 +249,7 @@ func TestFullBroadcastLifecycle(t *testing.T) {
 	t.Log("Analysing captured audio stream...")
 
 	// Define analysis windows. The transitions between sources involve:
-	//   - Liquidsoap's crossfade (5s)
+	//   - Crossfade between scheduled tracks (5s)
 	//   - Internal buffers (0.5s–2s)
 	//   - blank.strip timeout (5s, only on disconnect)
 	//   - Debounce polling (2s)
@@ -257,7 +257,6 @@ func TestFullBroadcastLifecycle(t *testing.T) {
 	// stable middle portions where one source should be playing cleanly.
 	liveWindowStart := liveStartOffset + 15 // well past the takeover transition
 	liveWindowEnd := liveEndOffset - 8      // well before the disconnect transition begins
-	postLiveStart := liveEndOffset + 25     // well past blank.strip + debounce + crossfade + buffer drain
 	postLiveEnd := phase6End - 2
 	if liveWindowEnd < liveWindowStart+3 || postLiveEnd < postLiveStart+3 {
 		t.Fatalf("analysis window too short: live %.1f–%.1fs, post-live %.1f–%.1fs",
@@ -283,17 +282,11 @@ func TestFullBroadcastLifecycle(t *testing.T) {
 	// Bandpass the recording at 5000Hz and check for dropouts.
 	t.Logf("Check 2: verifying 5000Hz present during live window (%.0f–%.0fs)...", liveWindowStart, liveWindowEnd)
 	gaps5k := must(t)(listener.DetectBandSilence(captureFile, 5000, liveWindowStart, liveWindowEnd))
-	var realDropouts int
 	for _, g := range gaps5k {
-		if g.Duration < 3.0 {
-			t.Logf("  NOTE: brief 5000Hz dropout at %.1fs for %.1fs (under 3s, likely crossfade artifact)", g.Start, g.Duration)
-			continue
-		}
-		t.Errorf("  FLAP: 5000Hz dropped at %.1fs for %.1fs — live source disappeared", g.Start, g.Duration)
-		realDropouts++
+		t.Errorf("  FAIL: 5000Hz dropped at %.1fs for %.1fs — live source disappeared", g.Start, g.Duration)
 	}
-	if realDropouts == 0 {
-		t.Log("  PASS: 5000Hz tone stable throughout live window (no dropouts >3s)")
+	if len(gaps5k) == 0 {
+		t.Log("  PASS: 5000Hz tone continuous throughout live window")
 	}
 
 	// ── Check 3: Scheduled track (300Hz) absent during live window ──
@@ -301,16 +294,10 @@ func TestFullBroadcastLifecycle(t *testing.T) {
 	// momentarily switched back to the scheduled source.
 	t.Logf("Check 3: verifying 300Hz absent during live window...")
 	peaks300 := must(t)(listener.DetectBandPresence(captureFile, 300, liveWindowStart, liveWindowEnd))
-	var realLeaks int
 	for _, p := range peaks300 {
-		if p.Duration < 4.0 {
-			t.Logf("  NOTE: brief 300Hz presence at %.1fs for %.1fs (under 4s, likely crossfade tail)", p.Start, p.Duration)
-			continue
-		}
-		t.Errorf("  FLAP: 300Hz appeared at %.1fs for %.1fs — scheduled track leaked", p.Start, p.Duration)
-		realLeaks++
+		t.Errorf("  FAIL: 300Hz appeared at %.1fs for %.1fs — scheduled track leaked", p.Start, p.Duration)
 	}
-	if realLeaks == 0 {
+	if len(peaks300) == 0 {
 		t.Log("  PASS: no scheduled track bleed during live")
 	}
 
@@ -318,10 +305,6 @@ func TestFullBroadcastLifecycle(t *testing.T) {
 	t.Logf("Check 4: verifying 2000Hz present after handback (%.0f–%.0fs)...", postLiveStart, postLiveEnd)
 	gaps2k := must(t)(listener.DetectBandSilence(captureFile, 2000, postLiveStart, postLiveEnd))
 	for _, g := range gaps2k {
-		if g.Duration < 2.0 {
-			t.Logf("  NOTE: brief 2000Hz dropout at %.1fs for %.1fs (under 2s, likely crossfade)", g.Start, g.Duration)
-			continue
-		}
 		t.Errorf("  FAIL: 2000Hz dropped at %.1fs for %.1fs — post-live track not playing", g.Start, g.Duration)
 	}
 	if len(gaps2k) == 0 {
@@ -377,22 +360,37 @@ func TestFullBroadcastLifecycle(t *testing.T) {
 
 func TestAntiFlapping(t *testing.T) {
 	// WHAT: Rapid SRT connect/disconnect cycles (0.5s each — shorter than
-	// the 2-second debounce) should not trigger any live events.
+	// the 2-second debounce) must not trigger live events, and must not be
+	// audible: the listener keeps hearing the scheduled programme.
 	ec := newEventCollector(t, events.SubjectLiveDetected)
+
+	captureFile := "/tmp/test-captures/anti-flapping.wav"
+	recording, err := listener.Record(context.Background(), icecastURL+"/stream.mp3", captureFile, time.Minute)
+	if err != nil {
+		t.Fatalf("recording start failed: %v", err)
+	}
+	t.Cleanup(recording.Stop)
+	time.Sleep(5 * time.Second)
 
 	for i := 0; i < 4; i++ {
 		ctx, cancel := context.WithCancel(context.Background())
-		startSRTStream(t, ctx, srtPort1, 880)
+		startSRTStream(t, ctx, srtPort1, 5000)
 		time.Sleep(500 * time.Millisecond) // less than the 1s poll interval
 		cancel()
 		time.Sleep(500 * time.Millisecond)
 	}
 
-	time.Sleep(5 * time.Second) // settle
+	time.Sleep(12 * time.Second) // blank.strip (5s) + debounce (2s) + buffers
+	recording.Stop()
+
 	if count := countLiveDetectedEvents(ec, "live_1"); count > 0 {
 		t.Errorf("debounce failed: %d LiveSourceDetected events during flapping (expected 0)", count)
-	} else {
-		t.Log("PASS: no events during rapid flapping")
+	}
+	for _, p := range must(t)(listener.DetectBandPresence(captureFile, 5000, 0, 20)) {
+		t.Errorf("flapping source was audible at %.1fs for %.1fs", p.Start, p.Duration)
+	}
+	for _, g := range must(t)(listener.DetectSilence(captureFile, 1.0)) {
+		t.Errorf("flapping caused %.1fs of silence at %.1fs", g.Duration, g.Start)
 	}
 }
 

@@ -75,68 +75,40 @@ live_2_safe = fallback(id="live_2_safe", track_sensitive=false, [live_2_buf, bla
 live_2_merged = merge_tracks(live_2_safe)
 live_2 = blank.strip(id="live_2_strip", max_blank=5.0, threshold=-70.0, live_2_merged)
 
-# --- Live state detection ---
-# TEST: shorter debounce (2 polls @ 1s = 2s, vs 3 @ 2s = 6s production)
-live_1_reported = ref(false)
-live_2_reported = ref(false)
-live_1_stable_count = ref(0)
-live_2_stable_count = ref(0)
-
+# --- Live admission ---
+# A DJ goes on air after audio has arrived for 2 polls in a row, and leaves after
+# the source has been unready for 2 polls (station: 3 polls @ 2s).
+#
+# live.is_ready() alone cannot decide that a DJ has arrived. The blank() inside
+# live_*_safe keeps it ready until blank.strip gives up, so a connection of half
+# a second would look live for 5 seconds. Count received audio frames instead.
 let debounce_threshold = 2
 
-thread.run(every=1.0, {
-  # Check live_1
-  let is_ready_1 = live_1.is_ready()
-  if is_ready_1 then
-    if not live_1_reported() then
-      live_1_stable_count := live_1_stable_count() + 1
-      if live_1_stable_count() >= debounce_threshold then
-        live_1_reported := true
-        live_1_stable_count := 0
-        notify_live_state("live_1", true)
-      end
-    else
-      live_1_stable_count := 0
-    end
-  else
-    if live_1_reported() then
-      live_1_stable_count := live_1_stable_count() + 1
-      if live_1_stable_count() >= debounce_threshold then
-        live_1_reported := false
-        live_1_stable_count := 0
-        notify_live_state("live_1", false)
-      end
-    else
-      live_1_stable_count := 0
-    end
-  end
+def admit_live(name, raw, live)
+  on_air = ref(false)
+  stable_count = ref(0)
+  last_frame = ref(0.)
+  raw.on_frame(synchronous=true, {last_frame := time()})
 
-  # Check live_2
-  let is_ready_2 = live_2.is_ready()
-  if is_ready_2 then
-    if not live_2_reported() then
-      live_2_stable_count := live_2_stable_count() + 1
-      if live_2_stable_count() >= debounce_threshold then
-        live_2_reported := true
-        live_2_stable_count := 0
-        notify_live_state("live_2", true)
-      end
+  thread.run(every=1.0, {
+    let receiving = time() - last_frame() < 0.5
+    let wanted = if on_air() then live.is_ready() else receiving and live.is_ready() end
+    if wanted == on_air() then
+      stable_count := 0
     else
-      live_2_stable_count := 0
-    end
-  else
-    if live_2_reported() then
-      live_2_stable_count := live_2_stable_count() + 1
-      if live_2_stable_count() >= debounce_threshold then
-        live_2_reported := false
-        live_2_stable_count := 0
-        notify_live_state("live_2", false)
+      stable_count := stable_count() + 1
+      if stable_count() >= debounce_threshold then
+        on_air := wanted
+        stable_count := 0
+        notify_live_state(name, wanted)
       end
-    else
-      live_2_stable_count := 0
     end
-  end
-})
+  })
+  on_air
+end
+
+live_1_on_air = admit_live("live_1", live_1_raw, live_1)
+live_2_on_air = admit_live("live_2", live_2_raw, live_2)
 
 # Managed queue — tracks pushed via telnet
 queue = request.queue(id="queue")
@@ -149,10 +121,21 @@ music = playlist(
   reload=1
 )
 
-# Source chain: live → queue → playlist fallback → emergency
-radio = fallback(
+# Crossfade automated tracks only. crossfade() reads 5 seconds ahead, and a live
+# source has no audio from the future: it would drain the live buffer and put
+# gaps on air.
+automation = fallback(track_sensitive=false, [queue, music])
+automation = crossfade(duration=5.0, automation)
+
+# Source chain: live → automation (queue → playlist) → emergency
+radio = switch(
   track_sensitive=false,
-  [live_1, live_2, queue, music, emergency]
+  [
+    (live_1_on_air, live_1),
+    (live_2_on_air, live_2),
+    ({true}, automation),
+    ({true}, emergency)
+  ]
 )
 
 # --- Audio processing ---
@@ -168,9 +151,6 @@ radio = compress(
 )
 
 radio = limit(radio, threshold=-1.0, attack=5.0, release=50.0)
-
-# --- Crossfade ---
-radio = crossfade(duration=5.0, radio)
 
 # Safety net — make the source infallible
 radio = mksafe(radio)

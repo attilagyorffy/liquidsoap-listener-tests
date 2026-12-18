@@ -4,7 +4,7 @@ End-to-end tests for an internet radio that check what a listener hears, not wha
 
 The tests start a real radio, play the DJ, record the public stream as one WAV file, and analyse the recording afterwards. Each source plays a different sine tone, so a band-pass filter shows which source was on air at any moment.
 
-This is the code and the slide deck from the talk "End-to-End Testing Radio Pipelines" at Liquidshop 6 (May 2026). The background is in the post [Do you know what's actually on air?](https://attilagyorffy.com/blog/do-you-know-whats-actually-on-air/)
+This is the code and the slide deck from my talk "End-to-End Testing Radio Pipelines" at Liquidshop 6 (May 2026). You can [watch the recording on YouTube](https://www.youtube.com/watch?v=tS6PphzGams). The background is in my post [Do you know what's actually on air?](https://attilagyorffy.com/blog/do-you-know-whats-actually-on-air/)
 
 ## Contents
 
@@ -49,14 +49,19 @@ The analysis returns an error if the recording does not cover the window. Missin
 
 Choose tones that are far apart. Compressors and crossfades create new frequencies from the tones you send, and those must not land on another tone.
 
-## Known failures
+## Two bugs these tests found
 
-On an Apple silicon Mac with OrbStack, two of the seven broadcast tests fail. They fail with Liquidsoap v2.4.2 and v2.4.4. They have not been run on other machines from this repository.
+The pipeline from the talk had two faults that its webhooks and events did not show. Both are fixed here, so `pipeline/radio.liq` differs from the talk in two ways.
 
-- `TestFullBroadcastLifecycle`: during the live session, Liquidsoap logs `Buffer emptied` for the live input and inserts silence. The live tone then has gaps of about five seconds, and the end of the live audio reaches the listener more than 25 seconds after the DJ disconnects. The checks for the track after the live session fail.
-- `TestAntiFlapping`: four connections of half a second each produce one "live" event. The test expects none.
+**Gaps in the live audio.** The script applied `crossfade` to everything, including the DJ. `crossfade` reads five seconds ahead, but a live source has no audio from the future. It drained the live buffer, Liquidsoap filled the hole with silence, and the listener heard gaps of about five seconds. Now only the automated tracks crossfade. The change to and from a DJ is a direct cut, not the crossfade that the slides show.
 
-To try another Liquidsoap version, set `LIQUIDSOAP_VERSION=v2.4.2 make test`.
+**A half-second connection took over the station.** The script asked whether the live source was ready. After a short connection, the inserted silence kept it ready for five more seconds, so the radio announced a DJ and played silence. Now a DJ goes on air only after audio has arrived for two checks in a row, one second apart.
+
+The original tests allowed short dropouts as "crossfade artifacts", which hid part of the first fault. The checks for the live tone now allow none.
+
+When a DJ disconnects, the listener still hears about five seconds of silence. This is intended: it gives the DJ time to reconnect. Change `max_blank` in `pipeline/radio.liq` to adjust it.
+
+To test another Liquidsoap version, run `LIQUIDSOAP_VERSION=v2.4.2 make test`.
 
 ## Licence
 
