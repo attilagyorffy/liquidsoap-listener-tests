@@ -57,3 +57,7 @@ On an Apple silicon Mac with OrbStack, two of the seven broadcast tests fail. Th
 - `TestAntiFlapping`: four connections of half a second each produce one "live" event. The test expects none.
 
 To try another Liquidsoap version, set `LIQUIDSOAP_VERSION=v2.4.2 make test`.
+
+## Licence
+
+[MIT](LICENSE)
