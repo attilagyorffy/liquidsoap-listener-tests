@@ -31,6 +31,10 @@ To test only the framework and the sidecar, which takes seconds and needs Go and
 make unit
 ```
 
+To test another Liquidsoap version, run `LIQUIDSOAP_VERSION=v2.4.2 make test`.
+
+When a DJ disconnects, the listener still hears about five seconds of silence. This is intended: it gives the DJ time to reconnect. Change `max_blank` in `pipeline/radio.liq` to adjust it.
+
 ## Use the framework on your own stream
 
 ```go
@@ -48,20 +52,6 @@ leaks, err := listener.DetectBandPresence("out.wav", 300, 20, 50)
 The analysis returns an error if the recording does not cover the window. Missing audio never counts as "no problems found".
 
 Choose tones that are far apart. Compressors and crossfades create new frequencies from the tones you send, and those must not land on another tone.
-
-## Two bugs these tests found
-
-The pipeline from the talk had two faults that its webhooks and events did not show. Both are fixed here, so `pipeline/radio.liq` differs from the talk in two ways.
-
-**Gaps in the live audio.** The script applied `crossfade` to everything, including the DJ. `crossfade` reads five seconds ahead, but a live source has no audio from the future. It drained the live buffer, Liquidsoap filled the hole with silence, and the listener heard gaps of about five seconds. Now only the automated tracks crossfade. The change to and from a DJ is a direct cut, not the crossfade that the slides show.
-
-**A half-second connection took over the station.** The script asked whether the live source was ready. After a short connection, the inserted silence kept it ready for five more seconds, so the radio announced a DJ and played silence. Now a DJ goes on air only after audio has arrived for two checks in a row, one second apart.
-
-The original tests allowed short dropouts as "crossfade artifacts", which hid part of the first fault. The checks for the live tone now allow none.
-
-When a DJ disconnects, the listener still hears about five seconds of silence. This is intended: it gives the DJ time to reconnect. Change `max_blank` in `pipeline/radio.liq` to adjust it.
-
-To test another Liquidsoap version, run `LIQUIDSOAP_VERSION=v2.4.2 make test`.
 
 ## Licence
 
